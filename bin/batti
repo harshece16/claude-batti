@@ -1,0 +1,3 @@
+#!/bin/sh
+# batti scan | on | off | status | demo  (on the Bash tool's PATH while the plugin is enabled)
+exec python3 "$(dirname "$0")/../batti.py" "$@"

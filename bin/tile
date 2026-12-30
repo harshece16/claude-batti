@@ -1,0 +1,153 @@
+#!/usr/bin/env osascript -l JavaScript
+// tile [terminal|chrome] [display|all] [--dry]: grid that app's windows, oldest first, on one display
+// (default 1 = main; `all` spreads over every display). --dry prints the plan without moving anything.
+// tile --watch: stay running and re-grid Terminal and Chrome whenever a window opens, closes, is minimised
+// or restored (see the README for a launchd agent that runs this). Windows you move by hand stay until then.
+ObjC.import('AppKit')
+ObjC.import('CoreGraphics')
+const MIN_W = 640, MIN_H = 440 // smallest useful cell (about 90x28 characters); tune to taste
+const ASPECT = 1.3             // preferred cell width / height when several grids fit
+
+const APPS = { // app name and its property for "minimised"
+  terminal: { name: 'Terminal', mini: 'miniaturized', tabs: true },
+  chrome: { name: 'Google Chrome', mini: 'minimized' },
+}
+const key = b => [b.x, b.y, b.width, b.height].join()
+
+// Frames of the app's windows that sit in a full-screen or Split View space. Those are never moved:
+// setting bounds on a Split View window half-works and squashes it.
+// ponytail: private CGS calls (no public API for spaces); if they go away this throws and nothing is tiled.
+ObjC.bindFunction('CGSMainConnectionID', ['int', []])
+ObjC.bindFunction('CGSCopyManagedDisplaySpaces', ['id', ['int']])
+ObjC.bindFunction('CGSCopySpacesForWindows', ['id', ['int', 'int', 'id']])
+function fullScreenFrames(name) {
+  const c = $.CGSMainConnectionID(), full = new Set(), out = {}
+  for (const d of ObjC.deepUnwrap($.CGSCopyManagedDisplaySpaces(c)))
+    for (const s of d.Spaces) if (s.type === 4) full.add(s.ManagedSpaceID)
+  for (const w of ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0)))) {
+    if (w.kCGWindowOwnerName !== name || w.kCGWindowLayer !== 0) continue
+    const r = w.kCGWindowBounds, sp = ObjC.deepUnwrap($.CGSCopySpacesForWindows(c, 7, $([w.kCGWindowNumber])))
+    if (sp.some(id => full.has(id))) out[[r.X, r.Y, r.Width, r.Height].join()] = true
+  }
+  return out
+}
+
+// Each display in top-left coordinates, main display first: x/y/w/h = usable area, f = the whole display.
+function screens() {
+  const all = $.NSScreen.screens.js, H = all[0].frame.size.height
+  const rect = r => ({ x: r.origin.x, y: H - r.origin.y - r.size.height, w: r.size.width, h: r.size.height })
+  return all.map(s => Object.assign(rect(s.visibleFrame), { f: rect(s.frame) }))
+}
+
+function layout(n, scr, minW = MIN_W, minH = MIN_H) {
+  const cells = []
+  for (const s of scr) {
+    const maxC = Math.max(1, Math.floor(s.w / minW)), maxR = Math.max(1, Math.floor(s.h / minH))
+    const k = Math.min(n - cells.length, maxC * maxR)
+    if (k <= 0) break
+    let r = 0, best = Infinity // rows: the grid that fits whose cells are closest to ASPECT
+    for (let t = 1; t <= maxR; t++) {
+      const c = Math.ceil(k / t), off = Math.abs(Math.log(s.w / c / (s.h / t) / ASPECT))
+      if (c <= maxC && off < best) { r = t; best = off }
+    }
+    const c = Math.ceil(k / r), cw = Math.floor(s.w / c), ch = Math.floor(s.h / r)
+    for (let i = 0; i < k; i++)
+      cells.push({ x: s.x + (i % c) * cw, y: s.y + Math.floor(i / c) * ch, width: cw, height: ch })
+  }
+  // more windows than the displays hold at this size: shrink the cells and try again
+  const out = cells.length < n ? layout(n, scr, minW * 0.85, minH * 0.85) : cells
+  if (out.length !== n) throw new Error('layout gave ' + out.length + ' cells for ' + n + ' windows')
+  return out
+}
+
+// The app's open windows, oldest first, and every window's frame. Tabs of one window report as separate
+// windows with one shared frame, so a tab group counts once.
+function snapshot(A, app) {
+  const ids = A.windows.id(), vis = A.windows.visible(), mini = A.windows[app.mini](), bs = A.windows.bounds()
+  const frame = {}, seen = {}, full = fullScreenFrames(app.name)
+  const wins = ids.filter((id, i) => {
+    frame[id] = key(bs[i])
+    if (!vis[i] || mini[i] || seen[frame[id]] || full[frame[id]]) return false
+    return seen[frame[id]] = true
+  }).sort((a, b) => a - b)
+  return { wins, frame, tabbed: ids.filter((id, i) => vis[i] && !mini[i] && !full[frame[id]] && !wins.includes(id)).length > 0 }
+}
+
+// Move each window to its cell; returns the ids that would not go (full-screen windows).
+function place(A, wins, scr) {
+  const cells = layout(wins.length, scr), all = screens()
+  const set = (id, c, dy) => { A.windows.byId(id).bounds = { x: c.x, y: c.y - dy, width: c.width, height: c.height } }
+  const missed = () => {
+    delay(0.3)
+    const ids = A.windows.id(), bs = A.windows.bounds()
+    return wins.map((id, i) => [id, cells[i], bs[ids.indexOf(id)]])
+      .filter(([, c, b]) => Math.abs(b.x - c.x) > 60 || Math.abs(b.y - c.y) > 60)
+  }
+  wins.forEach((id, i) => set(id, cells[i], 0))
+  // Terminal measures y from the top of the display the window is on now, so a window that is on a
+  // non-main display lands wrong the first time: send it again with that display's top taken off.
+  missed().forEach(([id, c, b]) => {
+    const on = all.find(s => b.x + b.width / 2 >= s.f.x && b.x + b.width / 2 < s.f.x + s.f.w && b.y >= s.f.y && b.y < s.f.y + s.f.h)
+    set(id, c, on ? on.f.y : 0)
+  })
+  return missed().map(([id]) => id)
+}
+
+function tile(A, wins, scr) { // grid the windows; the ones that will not move are left out so there are no holes
+  const stuck = place(A, wins, scr)
+  if (stuck.length) place(A, wins.filter(id => !stuck.includes(id)), scr)
+  return stuck
+}
+
+// Give every Terminal tab its own window, since tabs share one frame (undo: Window > Merge All Windows).
+// ponytail: clicks the English menu item, needs Accessibility for the app running this; no scripting API for it.
+function untab(T) {
+  const ids = T.windows.id(), vis = T.windows.visible(), keys = T.windows.bounds().map(key)
+  const item = Application('System Events').processes.byName('Terminal')
+    .menuBars[0].menus.byName('Window').menuItems.byName('Move Tab to New Window')
+  T.activate()
+  for (const id of ids.filter((_, i) => vis[i] && keys.indexOf(keys[i]) !== keys.lastIndexOf(keys[i]))) {
+    T.windows.byId(id).frontmost = true
+    delay(0.2)
+    if (item.enabled()) { item.click(); delay(0.4) }
+  }
+}
+
+function watch() {
+  const main = () => { const b = $.CGDisplayBounds($.CGMainDisplayID()); return b.size.width + 'x' + b.size.height }
+  const start = main(), last = {}, stuck = {}, said = {}
+  for (;;) {
+    // ponytail: a display plugged in or out = quit, launchd starts a fresh copy that re-reads the screens
+    if (main() !== start) return 'main display changed'
+    for (const k in APPS) {
+      try {
+        const app = APPS[k], A = Application(app.name)
+        if (!A.running()) { last[k] = null; continue }
+        const sig = () => { const s = snapshot(A, app); return s.wins.join() + '|' + (stuck[k] || []).map(id => s.frame[id]).join(';') }
+        if (sig() === last[k]) continue
+        stuck[k] = tile(A, snapshot(A, app).wins, screens().slice(0, 1))
+        last[k] = sig() // a full-screen window is retried when its frame changes (it left full screen)
+      } catch (e) { // app quitting, busy, or permission not given yet: next round
+        if (!said[e.message]) { console.log(APPS[k].name + ': ' + e.message); said[e.message] = true }
+      }
+    }
+    delay(2)
+  }
+}
+
+function run(argv) {
+  if (argv.includes('--watch')) return watch()
+  const dry = argv.includes('--dry'), args = argv.filter(a => a !== '--dry')
+  const app = APPS[(args.find(a => a in APPS) || 'terminal')], disp = args.find(a => !(a in APPS)) || '1'
+  const scr = disp === 'all' ? screens() : screens().slice(disp - 1, disp)
+  if (!scr.length || args.length > 2) return 'usage: tile [terminal|chrome] [display number, 1 = main | all] [--dry]\n       tile --watch'
+  const A = Application(app.name)
+  if (!dry && app.tabs && snapshot(A, app).tabbed) untab(A)
+  const wins = snapshot(A, app).wins
+  if (dry) {
+    const cells = layout(wins.length, scr)
+    return wins.map((id, i) => `${cells[i].x},${cells[i].y} ${cells[i].width}x${cells[i].height}  ${A.windows.byId(id).name()}`).join('\n')
+  }
+  const stuck = tile(A, wins, scr)
+  return `tiled ${wins.length - stuck.length} ${app.name} windows` + (stuck.length ? `, ${stuck.length} in full screen left alone` : '')
+}

@@ -1,0 +1,16 @@
+{
+  "name": "claude-batti",
+  "description": "Terminal glow for Claude Code sessions that wait on you.",
+  "owner": {
+    "name": "harshece16",
+    "url": "https://github.com/harshece16"
+  },
+  "plugins": [
+    {
+      "name": "batti",
+      "source": "./",
+      "description": "Your terminal changes colour when a Claude Code session waits on you: pulsing orange for a permission prompt or question, red for an error, green when the reply is ready. Plus `scan` (what to read in each waiting terminal) and `tile` (grid your terminal windows, macOS).",
+      "category": "productivity"
+    }
+  ]
+}
