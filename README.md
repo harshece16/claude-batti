@@ -58,6 +58,13 @@ batti demo                  show the three looks in this terminal
 `batti` is on the PATH of Claude's Bash tool while the plugin is enabled. For your own shell, clone
 the repo and link it: `ln -s "$PWD/bin/batti" ~/.local/bin/batti`.
 
+### In your status line
+
+`batti segment` prints one short line about the *other* sessions, such as `2 need you · 1 done`, and
+nothing when none wait. In [ccstatusline](https://github.com/sirmalloc/ccstatusline), add a Custom
+Command widget with the full path to `bin/batti` followed by `segment`. Any status line that can run
+a command works the same way; it takes about 0.03 s.
+
 ### Colours
 
 The defaults suit dark terminal profiles. For a light one, set your own before starting Claude:
@@ -127,8 +134,13 @@ Then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.tile.plist`.
 ## Check
 
 ```
-python3 test_batti.py          # 18 checks; a pty stands in for the terminal
+python3 test_batti.py          # 19 checks; a pty stands in for the terminal
 claude plugin validate .
 ```
+
+## Related
+
+[claude-eta](https://github.com/harshece16/claude-eta) predicts how long the current turn will take,
+in the status line. Batti tells you when a session wants you back.
 
 MIT licence.
