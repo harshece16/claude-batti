@@ -44,6 +44,15 @@ class Colour(unittest.TestCase):
         self.assertGreater(int(dim[6:8], 16), 0)
 
 
+class Segment(unittest.TestCase):
+    def test_counts_the_other_sessions_and_says_nothing_when_none_wait(self):
+        rows = [session("needs_permission", "PermissionRequest", session_id="a"), session("error", "StopFailure", session_id="b"),
+                session("idle", "Stop", session_id="c"), session("working", "PostToolUse", session_id="d")]
+        self.assertEqual(batti.segment(rows), "2 need you · 1 done")
+        self.assertEqual(batti.segment(rows, me="c"), "2 need you")
+        self.assertEqual(batti.segment(rows[3:]), "")
+
+
 class OnATerminal(unittest.TestCase):
     def setUp(self):
         self.master, slave = os.openpty()

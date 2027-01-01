@@ -12,6 +12,7 @@ OSC 11 escape written to its tty.
 
     batti.py scan [lines]     every session that waits on you, most urgent first, with what to read
     batti.py on | off | status
+    batti.py segment          one short line for a status line: "2 need you · 1 done", or nothing
     batti.py demo             show the three looks in this terminal
     batti.py hook             (Claude Code runs this; the event arrives as JSON on stdin)
 """
@@ -337,6 +338,13 @@ def scan(records, lines=8, now=None, color=False):
     return "\n".join(out).rstrip() or "nothing is waiting on you"
 
 
+def segment(records, me=None):
+    """One short line for a status line: how many other sessions wait on you. Empty when none do."""
+    looks = [look(s) for s in records if s.get("session_id") != me]
+    need, done = sum(lk in PULSING for lk in looks), looks.count("done")
+    return " · ".join(p for p in (f"{need} need you" if need else "", f"{done} done" if done else "") if p)
+
+
 def demo(tty="/dev/tty", sleep=time.sleep):
     """Show the three looks in this terminal, then give its colour back."""
     try:
@@ -370,6 +378,14 @@ def main(argv):
         print("batti " + cmd)
     elif cmd == "status":
         print(("on" if enabled() else "off") + f", {sum(1 for s in sessions() if look(s))} waiting on you")
+    elif cmd == "segment":
+        me = None
+        if not sys.stdin.isatty():      # a status line pipes its JSON in; the session it names is the one you are looking at
+            try:
+                me = json.load(sys.stdin).get("session_id")
+            except ValueError:
+                pass
+        print(segment(sessions(), me))
     elif cmd == "demo":
         demo()
     else:
